@@ -1,11 +1,11 @@
 FROM node:14-slim
 
-ENV MQTTHOST=mqtt://localhost
+ENV MQTT_HOST=mqtt://localhost
 
 WORKDIR /usr/src/app
 
 COPY . /usr/src/app
 
-RUN npm install --production --quiet
+RUN npm install --quiet && npm run build && npm prune --production --quiet
 
-ENTRYPOINT [ "npm", "run-script", "start" ]
+ENTRYPOINT [ "node", "./dist/app.js" ]

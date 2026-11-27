@@ -1,4 +1,4 @@
-[![Build Status](https://travis-ci.org/bazwilliams/upnp-sub-mqtt.svg?branch=master)](https://travis-ci.org/bazwilliams/upnp-sub-mqtt) [![](https://images.microbadger.com/badges/image/bazwilliams/upnp-sub-mqtt.svg)](http://microbadger.com/images/bazwilliams/upnp-sub-mqtt "Get your own image badge on microbadger.com")  [![](https://images.microbadger.com/badges/version/bazwilliams/upnp-sub-mqtt.svg)](http://microbadger.com/images/bazwilliams/upnp-sub-mqtt "Get your own version badge on microbadger.com")  [![](https://images.microbadger.com/badges/commit/bazwilliams/upnp-sub-mqtt.svg)](http://microbadger.com/images/bazwilliams/upnp-sub-mqtt "Get your own commit badge on microbadger.com")  [![](https://images.microbadger.com/badges/license/bazwilliams/upnp-sub-mqtt.svg)](http://microbadger.com/images/bazwilliams/upnp-sub-mqtt "Get your own license badge on microbadger.com")
+![Docker Image](https://github.com/Top-Cat/upnp-sub-mqtt/actions/workflows/docker.yml/badge.svg)
 
 # upnp-sub-mqtt
 
@@ -7,28 +7,30 @@ Scans for Upnp devices, subscribes to any events and publishes the events to an 
 ## Docker
 
 ```
-docker run --net=host -e MQTTHOST=<MQTT_HOST> bazwilliams/upnp-sub-mqtt
+docker run --net=host -e MQTT_HOST=<MQTT_HOST> ghcr.io/top-cat/upnp-sub-mqtt
 ```
 
-* MQTTHOST - Defaults to `mqtt://localhost`, set to your mqtt broker. 
+* MQTT_HOST - Defaults to `mqtt://localhost`, set to your mqtt broker. 
+* MQTT_USER - Set to your mqtt username. 
+* MQTT_PASS - Set to your mqtt password.
+* MQTT_PREFIX - Defaults to `upnp`
 
-## Install
+### Development
+
+The application source is written in TypeScript under `src/`.
 
 ```
-npm install -g upnp-sub-mqtt
-```
-
-## Run
-
-```
-upnp-sub-mqtt -u <brokerURL>
+npm install
+npm start
 ```
 
 ### Options
 
 * `-v` Version
 * `-u` `--url` URL of broker, defaults to `mqtt://localhost`
+* `-U` `--user` MQTT login username
+* `-p` `--prefix` MQTT prefix, defaults to `upnp`
 
 ## Message Output
 
-Upnp events will be published to `upnp/${usn}/${serviceId}`.
+Upnp events will be published to `${predix}/${usn}/${serviceId}`.
