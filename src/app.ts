@@ -8,6 +8,7 @@ const { combine, timestamp, label, printf } = format;
 import pjdata from '../package.json';
 import { DeviceManager } from './devices';
 import { ssdp } from './ssdp';
+import { closeSubscriptionServer } from './subscription';
 
 const myFormat = printf(({ level, message, label, timestamp }) => {
     return `${timestamp as string} [${label as string}] ${level}: ${message as string}`;
@@ -37,18 +38,14 @@ program
     .option('-U, --user <user>', 'Set the MQTT user')
     .parse(process.argv);
 
-    function handleException(e: Error): void {
+function handleException(e: Error): void {
     log.error(e.stack);
-    void deviceManager.unsubscribeAllDevices();
+    void shutdown().finally(() => {
+        process.exitCode = 1;
+    });
 }
 
 process.title = 'upnp-sub-mqtt';
-
-process.stdin.resume(); // so the program will not close instantly
-
-process.on('exit', () => { void deviceManager.unsubscribeAllDevices(); });
-process.on('SIGINT', () => { void deviceManager.unsubscribeAllDevices(); });
-process.on('uncaughtException', handleException);
 
 const options = program.opts<Options>();
 export const mqttPrefix = options.prefix || process.env.MQTT_PREFIX || 'upnp';
@@ -59,17 +56,40 @@ export const client = mqtt.connect(
         password: process.env.MQTT_PASS || ''
     }
 );
-const deviceManager = new DeviceManager({
-    mqtt: client,
-    mqttPrefix,
-    log
+const deviceManager = new DeviceManager(client, mqttPrefix, log);
+
+let shutdownStarted = false;
+
+async function shutdown(): Promise<void> {
+    if (!shutdownStarted) {
+        shutdownStarted = true;
+        await deviceManager.shutdown();
+        await new Promise<void>((resolve) => ssdp.close(resolve));
+        await closeSubscriptionServer();
+        await new Promise<void>((resolve) => {
+            client.end(false, {}, () => resolve());
+        });
+    }
+}
+
+process.on('SIGINT', () => {
+    void shutdown().finally(() => {
+        process.exitCode = 0;
+    });
 });
+process.on('SIGTERM', () => {
+    void shutdown().finally(() => {
+        process.exitCode = 0;
+    });
+});
+process.on('uncaughtException', handleException);
+
 log.info(`Connecting: ${client.options.host}`);
 
 client.on('connect', (connack) => {
     log.info('Connected');
     if (!connack.sessionPresent) {
-        setTimeout(() => { void deviceManager.processQueue(); }, 1000);
+        setTimeout(() => deviceManager.startDiscoveryQueue(), 1000);
         ssdp.mSearch();
     }
 });

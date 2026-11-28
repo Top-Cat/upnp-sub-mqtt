@@ -3,18 +3,7 @@ import url from 'url';
 import Subscription, { Message, SubscribedEvent } from './subscription';
 import parseXmlResponse from './xml';
 import { ssdp } from './ssdp';
-
-interface DeviceDependencies {
-    mqtt: {
-        publish(topic: string, message: string): void;
-    };
-    mqttPrefix: string;
-    log: {
-        info(message: string): void;
-        warn(message: string): void;
-        error(message: unknown): void;
-    };
-}
+import DiscoveryQueue from './discovery-queue';
 
 export interface Discovery {
     location: string;
@@ -98,14 +87,32 @@ interface DeviceDescriptorService {
 export class DeviceManager {
     private readonly devices = new Map<string, Device>();
     private readonly processed = new Set<string>();
-    private readonly subscriptionQueue: Discovery[] = [];
+    private readonly discoveryQueue: DiscoveryQueue<Discovery>;
 
-    constructor(readonly dependencies: DeviceDependencies) {
+    constructor(
+        readonly mqtt: { publish(topic: string, message: string): void },
+        readonly mqttPrefix: string,
+        readonly log: {
+            info(message: string): void;
+            warn(message: string): void;
+            error(message: unknown): void;
+        }
+    ) {
+        this.discoveryQueue = new DiscoveryQueue<Discovery>(
+            async (discovery): Promise<void> => {
+                await processDiscovery(this, discovery);
+            },
+            async (discovery, err): Promise<void> => {
+                this.log.error(err);
+                this.log.warn('Rolling back subscriptions');
+                await unprocess(this, discovery.usn);
+            }
+        );
         ssdp.on('DeviceFound', (discovery: Discovery): void => {
-            this.subscriptionQueue.push(discovery);
+            this.discoveryQueue.enqueue(discovery);
         });
         ssdp.on('DeviceAvailable', (discovery: Discovery): void => {
-            this.subscriptionQueue.push(discovery);
+            this.discoveryQueue.enqueue(discovery);
         });
         ssdp.on('DeviceUpdate', (discovery: Discovery): void => {
             void this.update(discovery);
@@ -124,7 +131,7 @@ export class DeviceManager {
             await this.remove(discovery);
             await this.discover(discovery);
         } catch (err) {
-            this.dependencies.log.error(`Error processing ${discovery.usn}: ${err}`);
+            this.log.error(`Error processing ${discovery.usn}: ${err}`);
         }
     }
 
@@ -132,7 +139,7 @@ export class DeviceManager {
         try {
             await unprocess(this, discovery.usn);
         } catch (err) {
-            this.dependencies.log.error(`Error removing ${discovery.usn}: ${err}`);
+            this.log.error(`Error removing ${discovery.usn}: ${err}`);
         }
     }
 
@@ -164,24 +171,13 @@ export class DeviceManager {
         this.processed.delete(location);
     }
 
-    enqueue(discovery: Discovery): void {
-        this.subscriptionQueue.push(discovery);
+    startDiscoveryQueue(): void {
+        this.discoveryQueue.start();
     }
 
-    dequeue(): Discovery | undefined {
-        return this.subscriptionQueue.shift();
-    }
-
-    async processQueue(): Promise<void> {
-        await processQueue(this);
-    }
-
-    unsubscribeAllDevices(): Promise<void> {
-        for (const usn of this.devices.keys()) {
-            unsubscribeAllSync(this, usn);
-        }
-        process.exit();
-        return Promise.resolve();
+    async shutdown(): Promise<void> {
+        await this.discoveryQueue.close();
+        await Promise.all(Array.from(this.devices.keys()).map(usn => unprocess(this, usn)));
     }
 }
 
@@ -212,14 +208,13 @@ function extractProperties(message: Message): object {
 }
 
 function publishObject(manager: DeviceManager, device: Device, body: object, ...sub: string[]): void {
-    const { mqtt, mqttPrefix } = manager.dependencies;
     const msg = JSON.stringify({
         host: device.host,
         name: device.description.friendlyName,
         model: device.description.modelName,
         ...body
     });
-    mqtt.publish([mqttPrefix, device.description.UDN, ...sub].join('/'), msg);
+    manager.mqtt.publish([manager.mqttPrefix, device.description.UDN, ...sub].join('/'), msg);
 }
 
 function announceMessageFor(manager: DeviceManager, usn: string, sid: string): (message: Message) => void {
@@ -259,9 +254,9 @@ async function subscribe(manager: DeviceManager, path: string, usn: string): Pro
 
             sub.on('message', announceMessageFor(manager, usn, sid));
             sub.once('error:resubscribe', (e: SubscribedEvent) => {
-                manager.dependencies.log.error(`Failed to resubscribe: ${deviceDescription.friendlyName} ${e.error}`);
+                manager.log.error(`Failed to resubscribe: ${deviceDescription.friendlyName} ${e.error}`);
                 void unsubscribe(manager, subEntry)
-                    .catch((err) => manager.dependencies.log.error(err))
+                    .catch((err) => manager.log.error(err))
                     .then(() => subscribe(manager, path, usn))
                     .then((replacement) => {
                         const device = manager.getDevice(usn);
@@ -269,7 +264,7 @@ async function subscribe(manager: DeviceManager, path: string, usn: string): Pro
                             device.subscriptions.set(replacement.subscriptionId, replacement);
                         }
                     })
-                    .catch((err) => manager.dependencies.log.error(`Failed to resubscribe ${path}: ${err}`));
+                    .catch((err) => manager.log.error(`Failed to resubscribe ${path}: ${err}`));
             });
             resolve(subEntry);
         });
@@ -278,7 +273,7 @@ async function subscribe(manager: DeviceManager, path: string, usn: string): Pro
 
 async function subscribeAll(manager: DeviceManager, usn: string, services: Service[]): Promise<void> {
     for (const service of services) {
-        manager.dependencies.log.info(`Subscribing ${usn} (${service.serviceId})`);
+        manager.log.info(`Subscribing ${usn} (${service.serviceId})`);
         try {
             const entry = await subscribe(manager, service.path, usn);
             const device = manager.getDevice(usn);
@@ -286,7 +281,7 @@ async function subscribeAll(manager: DeviceManager, usn: string, services: Servi
                 device.subscriptions.set(entry.subscriptionId, { serviceId: service.serviceId, ...entry });
             }
         } catch (err) {
-            manager.dependencies.log.error(`Failed to setup subscription to ${service.path}: ${err}`);
+            manager.log.error(`Failed to setup subscription to ${service.path}: ${err}`);
             throw err;
         }
     }
@@ -304,9 +299,9 @@ async function unsubscribe(manager: DeviceManager, subscription: SubscriptionEnt
         subscription.subscription.once('unsubscribed', finish);
         subscription.subscription.once('error:unsubscribe', (err) => {
             if (err) {
-                manager.dependencies.log.error(err);
+                manager.log.error(err);
             } else {
-                manager.dependencies.log.error(`Unknown error unsubscribing ${subscription.serviceId}`);
+                manager.log.error(`Unknown error unsubscribing ${subscription.serviceId}`);
             }
             finish();
         });
@@ -324,18 +319,9 @@ async function unsubscribeAll(manager: DeviceManager, usn: string): Promise<void
     manager.markUnprocessed(device.location);
     await Promise.all(Array.from(device.subscriptions.keys()).map(async (sid) => {
         const subscription = device.subscriptions.get(sid);
-        manager.dependencies.log.info(`Unsubscribing ${sid} (${subscription.serviceId})`);
+        manager.log.info(`Unsubscribing ${sid} (${subscription.serviceId})`);
         await unsubscribe(manager, subscription);
     }));
-}
-
-function unsubscribeAllSync(manager: DeviceManager, usn: string): void {
-    const device = manager.getDevice(usn);
-    for (const sid of device.subscriptions.keys()) {
-        const subscription = device.subscriptions.get(sid);
-        manager.dependencies.log.info(`Unsubscribing ${sid} (${subscription.serviceId})`);
-        subscription.subscription.unsubscribe();
-    }
 }
 
 function findServices(device: DeviceDescriptorRootDevice, location: string): Service[] {
@@ -362,7 +348,7 @@ function findServices(device: DeviceDescriptorRootDevice, location: string): Ser
 async function unprocess(manager: DeviceManager, usn: string): Promise<void> {
     if (manager.getDevice(usn)) {
         await unsubscribeAll(manager, usn);
-        manager.dependencies.log.info(`Removing ${usn} from devices`);
+        manager.log.info(`Removing ${usn} from devices`);
     }
 }
 
@@ -417,27 +403,8 @@ async function processDiscovery(manager: DeviceManager, discovery: Discovery): P
         await subscribeAll(manager, discovery.usn, findServices(device.description, discovery.location));
     } catch (err) {
         manager.markUnprocessed(discovery.location);
-        manager.dependencies.log.error(`${discovery.server}@${discovery.location} [${discovery.usn}]: ${err}`);
+        manager.log.error(`${discovery.server}@${discovery.location} [${discovery.usn}]: ${err}`);
         throw err;
     }
 }
 
-async function processQueue(manager: DeviceManager): Promise<void> {
-    while (true) {
-        const discoveredDevice = manager.dequeue();
-        if (!discoveredDevice) {
-            await new Promise(resolve => setTimeout(resolve, 1000));
-            continue;
-        }
-
-        try {
-            await processDiscovery(manager, discoveredDevice);
-        } catch (err) {
-            manager.dependencies.log.error(err);
-            manager.dependencies.log.warn('Rolling back subscriptions');
-            await unprocess(manager, discoveredDevice.usn);
-            await new Promise(resolve => setTimeout(resolve, 60000));
-            manager.enqueue(discoveredDevice);
-        }
-    }
-}

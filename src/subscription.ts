@@ -14,6 +14,22 @@ let httpSubscriptionResponseServer: http.Server<typeof http.IncomingMessage, typ
 
 const subscriptions = new Map<string, Subscription>();
 
+export async function closeSubscriptionServer(): Promise<void> {
+    if (!httpSubscriptionResponseServer) {
+        return;
+    }
+
+    await new Promise<void>((resolve, reject) => {
+        httpSubscriptionResponseServer.close((err) => {
+            if (err) {
+                reject(err);
+            } else {
+                resolve();
+            }
+        });
+    });
+}
+
 const ensureHttpServer = (callback: () => void): void => {
     if (httpServerStarting) {
         httpServerEmitter.once('started', callback)
@@ -87,11 +103,13 @@ export default class Subscription extends events.EventEmitter {
                 port: this.port,
                 path: this.eventSub,
                 method: 'SUBSCRIBE',
+                agent: false,
                 headers: {
                     'SID': this.sid,
                     'TIMEOUT': 'Second-' + this.timeoutSeconds
                 }
-            }, () => {
+            }, (res) => {
+                res.resume();
                 this.emitEvent('resubscribed', { sid: this.sid });
                 this.resubscribeTimeout = setTimeout(() => this.resubscribe(), (this.timeoutSeconds - 1) * 1000)
             }).on('error', (e) => {
@@ -108,10 +126,12 @@ export default class Subscription extends events.EventEmitter {
                 port: this.port,
                 path: this.eventSub,
                 method: 'UNSUBSCRIBE',
+                agent: false,
                 headers: {
                     'SID': this.sid
                 }
-            }, () => {
+            }, (res) => {
+                res.resume();
                 this.emitEvent('unsubscribed', { sid: this.sid });
             }).on('error', (e) => {
                 this.emitEvent('error:unsubscribe', { sid: this.sid, error: e });
@@ -128,12 +148,14 @@ export default class Subscription extends events.EventEmitter {
             port: this.port,
             path: this.eventSub,
             method: 'SUBSCRIBE',
+            agent: false,
             headers: {
                 'CALLBACK': '<http://' + ip.address() + ':' + httpServerPort + '>',
                 'NT': 'upnp:event',
                 'TIMEOUT': 'Second-' + this.timeoutSeconds
             }
         }, (res) => {
+            res.resume();
             this.emitEvent('subscribed', { sid: res.headers.sid as string });
             this.sid = res.headers.sid as string;
             if (res.headers.timeout) {
