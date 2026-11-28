@@ -1,0 +1,198 @@
+import SubscriptionManager, { SubscriptionEntry } from './subscription-manager';
+import { ssdp } from '../discovery/ssdp';
+import DiscoveryQueue from '../discovery/discovery-queue';
+import winston from 'winston';
+import { DeviceDescriptorRootDevice, downloadDescriptor, findServices } from './device-descriptor';
+import { extractProperties } from '../helpers/properties';
+
+export interface Discovery {
+    location: string;
+    server: string;
+    usn: string;
+}
+
+interface Device {
+    host: string;
+    location: string;
+    description: DeviceDescriptorRootDevice;
+    subscriptions: Map<string, SubscriptionEntry>;
+}
+
+export class DeviceManager {
+    private readonly devices = new Map<string, Device>();
+    private readonly processed = new Set<string>();
+    private readonly discoveryQueue: DiscoveryQueue<Discovery>;
+
+    constructor(
+        readonly mqtt: { publish(topic: string, message: string): void },
+        readonly mqttPrefix: string,
+        readonly log: winston.Logger,
+        readonly subscriptionManager: SubscriptionManager
+    ) {
+        this.discoveryQueue = new DiscoveryQueue<Discovery>(
+            async (discovery): Promise<void> => {
+                await this.discoverDevice(discovery);
+            },
+            async (discovery, err): Promise<void> => {
+                this.log.error(err);
+                this.log.warn('Rolling back subscriptions');
+                await this.removeDevice(discovery.usn);
+            }
+        );
+        ssdp.on('DeviceFound', (discovery: Discovery): void => {
+            this.discoveryQueue.enqueue(discovery);
+        });
+        ssdp.on('DeviceAvailable', (discovery: Discovery): void => {
+            this.discoveryQueue.enqueue(discovery);
+        });
+        ssdp.on('DeviceUpdate', (discovery: Discovery): void => {
+            void this.update(discovery);
+        });
+        ssdp.on('DeviceUnavailable', (discovery: Discovery): void => {
+            void this.remove(discovery);
+        });
+    }
+
+    async discover(discovery: Discovery): Promise<void> {
+        await this.discoverDevice(discovery);
+    }
+
+    async update(discovery: Discovery): Promise<void> {
+        try {
+            await this.remove(discovery);
+            await this.discover(discovery);
+        } catch (err) {
+            this.log.error(`Error processing ${discovery.usn}: ${err}`);
+        }
+    }
+
+    async remove(discovery: Discovery): Promise<void> {
+        try {
+            await this.removeDevice(discovery.usn);
+        } catch (err) {
+            this.log.error(`Error removing ${discovery.usn}: ${err}`);
+        }
+    }
+
+    getDevice(usn: string): Device | undefined {
+        return this.devices.get(usn);
+    }
+
+    setDevice(usn: string, device: Device): void {
+        this.devices.set(usn, device);
+    }
+
+    deleteDevice(usn: string): void {
+        this.devices.delete(usn);
+    }
+
+    getDeviceUsns(): IterableIterator<string> {
+        return this.devices.keys();
+    }
+
+    isProcessed(location: string): boolean {
+        return this.processed.has(location);
+    }
+
+    markProcessed(location: string): void {
+        this.processed.add(location);
+    }
+
+    markUnprocessed(location: string): void {
+        this.processed.delete(location);
+    }
+
+    startDiscoveryQueue(): void {
+        this.discoveryQueue.start();
+    }
+
+    async shutdown(): Promise<void> {
+        await this.discoveryQueue.close();
+        await Promise.all(Array.from(this.devices.keys()).map(usn => this.removeDevice(usn)));
+    }
+
+    private async removeDevice(usn: string): Promise<void> {
+        const device = this.getDevice(usn);
+        if (!device) {
+            return;
+        }
+
+        this.announceByeBye(device);
+        this.deleteDevice(usn);
+        this.markUnprocessed(device.location);
+        await this.subscriptionManager.unsubscribeAll(device.subscriptions.values());
+        this.log.info(`Removing ${usn} from devices`);
+    }
+
+    private async discoverDevice(discovery: Discovery): Promise<void> {
+        if (this.isProcessed(discovery.location)) {
+            return;
+        }
+
+        this.markProcessed(discovery.location);
+        const descriptorUrl = new URL(discovery.location);
+
+        try {
+            const descriptor = await downloadDescriptor(descriptorUrl);
+            if (!descriptor.root) {
+                throw new Error(`Failed to parse description of ${discovery.server} at ${discovery.location}`);
+            }
+
+            const device: Device = {
+                host: descriptorUrl.host,
+                location: discovery.location,
+                description: descriptor.root.device,
+                subscriptions: new Map()
+            };
+            this.setDevice(discovery.usn, device);
+            this.announceDiscovery(device);
+            const entries = await this.subscriptionManager.subscribeAll(
+                discovery.usn,
+                findServices(device.description, discovery.location),
+                (serviceId, message) => {
+                    this.publishDeviceMessage(device, extractProperties(message), serviceId);
+                },
+                (serviceId, replacement) => {
+                    const currentDevice = this.getDevice(discovery.usn);
+                    if (currentDevice) {
+                        currentDevice.subscriptions.set(replacement.subscriptionId, {
+                            serviceId,
+                            ...replacement
+                        });
+                    }
+                }
+            );
+            for (const entry of entries.values()) {
+                device.subscriptions.set(entry.subscriptionId, entry);
+            }
+        } catch (err) {
+            this.markUnprocessed(discovery.location);
+            this.log.error(`${discovery.server}@${discovery.location} [${discovery.usn}]: ${err}`);
+            throw err;
+        }
+    }
+
+    private publishDeviceMessage(device: Device, body: object, ...sub: string[]): void {
+        const msg = JSON.stringify({
+            host: device.host,
+            name: device.description.friendlyName,
+            model: device.description.modelName,
+            ...body
+        });
+        this.mqtt.publish([this.mqttPrefix, device.description.UDN, ...sub].join('/'), msg);
+    }
+
+    private announceDiscovery(device: Device): void {
+        this.publishDeviceMessage(device, {
+            available: true
+        });
+    }
+
+    private announceByeBye(device: Device): void {
+        this.publishDeviceMessage(device, {
+            available: false
+        });
+    }
+}
+
+

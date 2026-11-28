@@ -2,7 +2,7 @@ import http from 'http';
 import events from 'events';
 import portfinder from 'portfinder';
 import ip from 'ip';
-import parseXmlResponse from './xml';
+import parseXmlResponse from '../helpers/xml';
 
 const httpServerEmitter = new events();
 httpServerEmitter.setMaxListeners(100);

@@ -65,7 +65,7 @@ class Ssdp extends events.EventEmitter {
         const mSearchRequester = dgram.createSocket({ type: 'udp4', reuseAddr: true });
 
         mSearchListener.on('listening', function () {
-            mSearchRequester.send(new Buffer(message, 'ascii'), 0, message.length, SSDP_PORT, BROADCAST_ADDR, () => {
+            mSearchRequester.send(Buffer.from(message, 'ascii'), 0, message.length, SSDP_PORT, BROADCAST_ADDR, () => {
                 mSearchRequester.close();
             });
         });

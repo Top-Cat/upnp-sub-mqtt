@@ -6,9 +6,10 @@ import { createLogger, transports, format } from 'winston';
 const { combine, timestamp, label, printf } = format;
 
 import pjdata from '../package.json';
-import { DeviceManager } from './devices';
-import { ssdp } from './ssdp';
-import { closeSubscriptionServer } from './subscription';
+import { DeviceManager } from './device/devices';
+import { ssdp } from './discovery/ssdp';
+import { closeSubscriptionServer } from './device/subscription';
+import SubscriptionManager from './device/subscription-manager';
 
 const myFormat = printf(({ level, message, label, timestamp }) => {
     return `${timestamp as string} [${label as string}] ${level}: ${message as string}`;
@@ -56,7 +57,8 @@ export const client = mqtt.connect(
         password: process.env.MQTT_PASS || ''
     }
 );
-const deviceManager = new DeviceManager(client, mqttPrefix, log);
+const subscriptionManager = new SubscriptionManager(log);
+const deviceManager = new DeviceManager(client, mqttPrefix, log, subscriptionManager);
 
 let shutdownStarted = false;
 
