@@ -6,7 +6,7 @@ import { createLogger, transports, format } from 'winston';
 const { combine, timestamp, label, printf } = format;
 
 import pjdata from '../package.json';
-import { processQueue, unsubscribeAllDevices } from './devices';
+import { DeviceManager } from './devices';
 import { ssdp } from './ssdp';
 
 const myFormat = printf(({ level, message, label, timestamp }) => {
@@ -39,15 +39,15 @@ program
 
     function handleException(e: Error): void {
     log.error(e.stack);
-    unsubscribeAllDevices();
+    void deviceManager.unsubscribeAllDevices();
 }
 
 process.title = 'upnp-sub-mqtt';
 
 process.stdin.resume(); // so the program will not close instantly
 
-process.on('exit', unsubscribeAllDevices);
-process.on('SIGINT', unsubscribeAllDevices);
+process.on('exit', () => { void deviceManager.unsubscribeAllDevices(); });
+process.on('SIGINT', () => { void deviceManager.unsubscribeAllDevices(); });
 process.on('uncaughtException', handleException);
 
 const options = program.opts<Options>();
@@ -59,12 +59,17 @@ export const client = mqtt.connect(
         password: process.env.MQTT_PASS || ''
     }
 );
+const deviceManager = new DeviceManager({
+    mqtt: client,
+    mqttPrefix,
+    log
+});
 log.info(`Connecting: ${client.options.host}`);
 
 client.on('connect', (connack) => {
     log.info('Connected');
     if (!connack.sessionPresent) {
-        setTimeout(processQueue, 1000);
+        setTimeout(() => { void deviceManager.processQueue(); }, 1000);
         ssdp.mSearch();
     }
 });
