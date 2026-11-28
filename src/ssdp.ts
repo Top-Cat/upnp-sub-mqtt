@@ -32,83 +32,24 @@ interface UpnpDevice {
     'searchport.upnp.org'?: string;
 }
 
-function messageLines(msg: NonSharedBuffer) {
-    return msg.toString('ascii').split('\r\n');
-}
-
-function toKeyPair(header: string): Record<string, string> | null {
-    let result: Record<string, string> | null = null;
-    const splitCharIndex = header.indexOf(':');
-    if (splitCharIndex > 0) {
-        result = {};
-        result[header.slice(0,splitCharIndex).toLowerCase().trim()] = header.slice(splitCharIndex + 1).trim();
-    }
-    return result;
-}
-
-function mSearchResponseParser(msg: NonSharedBuffer): UpnpDevice {
-    const headers = messageLines(msg);
-    if (headers[0] === 'HTTP/1.1 200 OK') {
-        return _.chain(headers)
-            .map(toKeyPair)
-            .compact()
-            .reduce<Record<string, string>>((headers, header) => ({ ...headers, ...header }), {})
-            .pick(UPNP_FIELDS)
-            .value();
-    }
-    return {};
-}
-
-function notifyResponseParser(msg: NonSharedBuffer): UpnpDevice {
-    const headers = messageLines(msg);
-    if (headers[0] === 'NOTIFY * HTTP/1.1') {
-        return _.chain(headers)
-            .map(toKeyPair)
-            .compact()
-            .reduce<Record<string, string>>((headers, header) => ({ ...headers, ...header }), {})
-            .pick(UPNP_FIELDS)
-            .value();
-    }
-    return {};
-}
-
-function announceDiscoveredDevice(emitter: Ssdp) {
-  return function (msg: NonSharedBuffer) {
-    const device = mSearchResponseParser(msg);
-    if (device) {
-      emitter.emit('DeviceFound', device);
-    }
-  };
-}
-
-function announceDevice(emitter: Ssdp) {
-    return function (msg: NonSharedBuffer) {
-        const device = notifyResponseParser(msg);
-        if (device) {
-            emitter.emit(SSDP_NTS_EVENTS[device.nts] as string, device);
-            emitter.emit(SSDP_NTS_EVENTS[device.nts] + ':' + device.nt, device);
-        }
-    };
-}
-
 class Ssdp extends events.EventEmitter {
     udpServer: dgram.Socket;
 
     constructor() {
         super();
 
-        this.udpServer = dgram.createSocket({ type: 'udp4', reuseAddr: true }, announceDevice(this));
+        this.udpServer = dgram.createSocket({ type: 'udp4', reuseAddr: true }, this.announceDevice(this));
 
         this.udpServer.bind(SSDP_PORT, () => {
             this.udpServer.addMembership(BROADCAST_ADDR, ip.address());
         });
     }
 
-    close(callback: () => void) {
+    close(callback: () => void): void {
         this.udpServer.close(callback);
     }
 
-    mSearch(st?: string) {
+    mSearch(st?: string): void {
         if (typeof st !== 'string') {
         st = SSDP_ALL;
         }
@@ -120,7 +61,7 @@ class Ssdp extends events.EventEmitter {
             'Man:"ssdp:discover"\r\n'+
             'MX:2\r\n\r\n';
 
-        const mSearchListener = dgram.createSocket({ type: 'udp4', reuseAddr: true }, announceDiscoveredDevice(this));
+        const mSearchListener = dgram.createSocket({ type: 'udp4', reuseAddr: true }, this.announceDiscoveredDevice());
         const mSearchRequester = dgram.createSocket({ type: 'udp4', reuseAddr: true });
 
         mSearchListener.on('listening', function () {
@@ -141,6 +82,65 @@ class Ssdp extends events.EventEmitter {
             mSearchListener.close();
         }, 3000);
     };
+
+    private messageLines(msg: Buffer): string[] {
+        return msg.toString('ascii').split('\r\n');
+    }
+
+    private toKeyPair(this: void, header: string): Record<string, string> | null {
+        let result: Record<string, string> | null = null;
+        const splitCharIndex = header.indexOf(':');
+        if (splitCharIndex > 0) {
+            result = {};
+            result[header.slice(0,splitCharIndex).toLowerCase().trim()] = header.slice(splitCharIndex + 1).trim();
+        }
+        return result;
+    }
+
+    private mSearchResponseParser(msg: Buffer): UpnpDevice {
+        const headers = this.messageLines(msg);
+        if (headers[0] === 'HTTP/1.1 200 OK') {
+            return _.chain(headers)
+                .map(this.toKeyPair)
+                .compact()
+                .reduce<Record<string, string>>((headers, header) => ({ ...headers, ...header }), {})
+                .pick(UPNP_FIELDS)
+                .value();
+        }
+        return {};
+    }
+
+    private notifyResponseParser(msg: Buffer): UpnpDevice {
+        const headers = this.messageLines(msg);
+        if (headers[0] === 'NOTIFY * HTTP/1.1') {
+            return _.chain(headers)
+                .map(this.toKeyPair)
+                .compact()
+                .reduce<Record<string, string>>((headers, header) => ({ ...headers, ...header }), {})
+                .pick(UPNP_FIELDS)
+                .value();
+        }
+        return {};
+    }
+
+    private announceDiscoveredDevice(): (msg: Buffer) => void {
+        return (msg: Buffer): void => {
+            const device = this.mSearchResponseParser(msg);
+            if (device) {
+                this.emit('DeviceFound', device);
+            }
+        };
+    }
+
+    private announceDevice(emitter: Ssdp): (msg: Buffer) => void {
+        return (msg: Buffer): void => {
+            const device = this.notifyResponseParser(msg);
+            if (device) {
+                emitter.emit(SSDP_NTS_EVENTS[device.nts] as string, device);
+                emitter.emit(SSDP_NTS_EVENTS[device.nts] + ':' + device.nt, device);
+            }
+        };
+    }
 }
 
 export const ssdp = new Ssdp();

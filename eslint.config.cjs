@@ -9,6 +9,10 @@ module.exports = tseslint.config({
         }
     },
     rules: {
+        "@typescript-eslint/explicit-function-return-type": [
+            "error",
+            { "allowHigherOrderFunctions": false }
+        ],
         "@typescript-eslint/explicit-module-boundary-types": "error",
         "@typescript-eslint/typedef": ["error", { "parameter": true }],
         "quotes": [2, "single", { "avoidEscape": true }]

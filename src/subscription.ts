@@ -14,7 +14,7 @@ let httpSubscriptionResponseServer: http.Server<typeof http.IncomingMessage, typ
 
 const subscriptions = new Map<string, Subscription>();
 
-const ensureHttpServer = function (callback: () => void) {
+const ensureHttpServer = (callback: () => void): void => {
     if (httpServerStarting) {
         httpServerEmitter.once('started', callback)
     } else {
@@ -76,7 +76,7 @@ export default class Subscription extends events.EventEmitter {
         }
     }
 
-    private emitEvent(type: string, data: SubscribedEvent) {
+    private emitEvent(type: string, data: SubscribedEvent): void {
         this.emit(type, data);
     }
 
