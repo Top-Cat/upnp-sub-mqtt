@@ -1,16 +1,48 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import winston from 'winston';
+
+const mocks = vi.hoisted(() => ({
+    sids: ['uuid:test'],
+    initEvent: 'subscribed',
+    initError: new Error('subscription failed'),
+    unsubscribeEvent: 'unsubscribed',
+    unsubscribeError: undefined as Error | undefined,
+    emitBothUnsubscribeEvents: false,
+    instances: [] as Array<{
+        emit: (event: string, ...args: unknown[]) => boolean;
+    }>
+}));
 
 vi.mock('../../src/device/subscription', async () => {
     const { EventEmitter } = await import('events');
     class MockSubscription extends EventEmitter {
-        sid = 'uuid:test';
+        sid: string;
+
         constructor() {
             super();
-            queueMicrotask(() => this.emit('subscribed', { sid: this.sid }));
+            this.sid = mocks.sids.shift() ?? 'uuid:test';
+            mocks.instances.push(this);
+            queueMicrotask(() => {
+                if (mocks.initEvent === 'subscribed') {
+                    this.emit('subscribed', { sid: this.sid });
+                } else {
+                    this.emit(mocks.initEvent, mocks.initError);
+                }
+            });
         }
+
         unsubscribe(): void {
-            queueMicrotask(() => this.emit('unsubscribed'));
+            queueMicrotask(() => {
+                this.emit(mocks.unsubscribeEvent, mocks.unsubscribeError);
+                if (mocks.emitBothUnsubscribeEvents) {
+                    this.emit(
+                        mocks.unsubscribeEvent === 'unsubscribed'
+                            ? 'error:unsubscribe'
+                            : 'unsubscribed',
+                        mocks.unsubscribeError
+                    );
+                }
+            });
         }
     }
     return { default: MockSubscription };
@@ -18,44 +50,139 @@ vi.mock('../../src/device/subscription', async () => {
 
 import SubscriptionManager from '../../src/device/subscription-manager';
 
+function createManager() {
+    const log = {
+        info: vi.fn(),
+        error: vi.fn()
+    } as unknown as winston.Logger;
+    return { manager: new SubscriptionManager(log), log };
+}
+
 describe('SubscriptionManager', () => {
-    it('subscribes to all services and stores entries', async () => {
-        const log = {
-            info: vi.fn(),
-            error: vi.fn()
-        } as unknown as winston.Logger;
-        const manager = new SubscriptionManager(log);
+    beforeEach(() => {
+        mocks.sids = ['uuid:test'];
+        mocks.initEvent = 'subscribed';
+        mocks.unsubscribeEvent = 'unsubscribed';
+        mocks.unsubscribeError = undefined;
+        mocks.emitBothUnsubscribeEvents = false;
+        mocks.instances.length = 0;
+    });
+
+    it('subscribes to services and stores entries with service IDs', async () => {
+        mocks.sids = ['uuid:service-1', 'uuid:service-2'];
+        const { manager } = createManager();
         const onMessage = vi.fn();
 
-        const subscriptionPromise = manager.subscribeAll(
+        const entries = await manager.subscribeAll(
+            'uuid:device',
+            '192.0.2.20',
+            [
+                { serviceId: 'service-1', path: 'http://example.test/event/1' },
+                { serviceId: 'service-2', path: 'http://example.test/event/2' }
+            ],
+            onMessage
+        );
+
+        expect(entries.size).toBe(2);
+        expect(entries.get('uuid:service-1')?.serviceId).toBe('service-1');
+        expect(entries.get('uuid:service-2')?.serviceId).toBe('service-2');
+        expect(mocks.instances).toHaveLength(2);
+    });
+
+    it('rejects subscriptions without a SID', async () => {
+        mocks.sids = [''];
+        const { manager } = createManager();
+
+        await expect(manager.subscribeAll(
             'uuid:device',
             '192.0.2.20',
             [{ serviceId: 'service', path: 'http://example.test/event' }],
-            onMessage
-        );
-        await vi.waitFor(() => {
-            // The mocked subscription constructor emits subscribed in a microtask.
-            expect(subscriptionPromise).toBeInstanceOf(Promise);
-        });
-
-        const entries = await subscriptionPromise;
-        expect(entries.size).toBe(1);
-        expect(entries.get('uuid:test')?.serviceId).toBe('service');
+            vi.fn()
+        )).rejects.toThrow('Received no sid for subscription');
     });
 
-    it('unsubscribes an entry', async () => {
-        const log = {
-            info: vi.fn(),
-            error: vi.fn()
-        } as unknown as winston.Logger;
-        const manager = new SubscriptionManager(log);
+    it('logs and rethrows subscription setup failures', async () => {
+        mocks.initEvent = 'error';
+        const { manager, log } = createManager();
+
+        await expect(manager.subscribeAll(
+            'uuid:device',
+            '192.0.2.20',
+            [{ serviceId: 'service', path: 'http://example.test/event' }],
+            vi.fn()
+        )).rejects.toThrow('subscription failed');
+        expect(log.error).toHaveBeenCalledWith(
+            expect.stringContaining('Failed to setup subscription')
+        );
+    });
+
+    it('replaces subscriptions after resubscribe errors and preserves the interface', async () => {
+        const { manager, log } = createManager();
+        const onReplacement = vi.fn();
+        await manager.subscribe(
+            'http://example.test/event',
+            'device',
+            '192.0.2.20',
+            vi.fn(),
+            onReplacement
+        );
+
+        mocks.instances[0].emit('error:resubscribe', {
+            error: new Error('resubscribe failed')
+        });
+
+        await vi.waitFor(() => expect(onReplacement).toHaveBeenCalledOnce());
+        expect(mocks.instances).toHaveLength(2);
+        expect(log.error).toHaveBeenCalledWith(
+            expect.stringContaining('Failed to resubscribe:')
+        );
+    });
+
+    it('logs resubscribe and unsubscribe failures', async () => {
+        const { manager, log } = createManager();
         const entry = await manager.subscribe(
             'http://example.test/event',
             'device',
             '192.0.2.20',
             vi.fn()
         );
+        mocks.unsubscribeEvent = 'error:unsubscribe';
+        mocks.unsubscribeError = new Error('unsubscribe failed');
 
-        await expect(manager.unsubscribe(entry)).resolves.toBeUndefined();
+        await manager.unsubscribe(entry);
+
+        expect(log.error).toHaveBeenCalledWith(mocks.unsubscribeError);
+    });
+
+    it('handles a missing unsubscribe error and duplicate completion events', async () => {
+        const { manager, log } = createManager();
+        const entry = await manager.subscribe(
+            'http://example.test/event',
+            'device',
+            '192.0.2.20',
+            vi.fn()
+        );
+        mocks.unsubscribeEvent = 'error:unsubscribe';
+        mocks.unsubscribeError = undefined;
+        mocks.emitBothUnsubscribeEvents = true;
+
+        await manager.unsubscribe(entry);
+
+        expect(log.error).toHaveBeenCalledWith(
+            `Unknown error unsubscribing ${entry.serviceId}`
+        );
+    });
+
+    it('unsubscribes all entries', async () => {
+        const { manager, log } = createManager();
+        const entries = await manager.subscribeAll(
+            'uuid:device',
+            '192.0.2.20',
+            [{ serviceId: 'service', path: 'http://example.test/event' }],
+            vi.fn()
+        );
+
+        await expect(manager.unsubscribeAll(entries.values())).resolves.toBeUndefined();
+        expect(log.info).toHaveBeenCalledWith('Unsubscribing uuid:test (service)');
     });
 });

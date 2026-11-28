@@ -30,4 +30,10 @@ describe('localIps', () => {
             ['en1', '198.51.100.20']
         ]);
     });
+
+    it('handles interfaces without address lists', () => {
+        mocks.networkInterfaces.mockReturnValue({ en0: undefined });
+
+        expect(localIps()).toEqual([]);
+    });
 });

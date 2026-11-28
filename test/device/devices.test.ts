@@ -1,8 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import winston from 'winston';
 
+const mocks = vi.hoisted(() => ({
+    listeners: {} as Record<string, ((discovery: object, localIp: string) => void)[]>
+}));
+
 vi.mock('../../src/discovery/ssdp', () => ({
-    ssdp: { on: vi.fn() }
+    ssdp: {
+        on: vi.fn((event: string, listener: (discovery: object, localIp: string) => void) => {
+            mocks.listeners[event] ??= [];
+            mocks.listeners[event].push(listener);
+        })
+    }
 }));
 
 vi.mock('../../src/device/device-descriptor', () => ({
@@ -16,6 +25,7 @@ import { DeviceManager } from '../../src/device/devices';
 describe('DeviceManager', () => {
     beforeEach(() => {
         vi.mocked(downloadDescriptor).mockReset();
+        mocks.listeners = {};
     });
 
     function createManager() {
@@ -73,6 +83,12 @@ describe('DeviceManager', () => {
             expect.any(Function),
             expect.any(Function)
         );
+        const replacementHandler = subscriptionManager.subscribeAll.mock.calls[0][4];
+        replacementHandler?.('service', {
+            subscriptionId: 'replacement',
+            subscription: {} as never
+        });
+        expect(manager.getDevice(discovery.usn)?.subscriptions.has('replacement')).toBe(true);
     });
 
     it('updates and removes a device', async () => {
@@ -160,5 +176,78 @@ describe('DeviceManager', () => {
 
         await manager.update(discovery);
         expect(log.error).toHaveBeenCalled();
+    });
+
+    it('processes discoveries from both SSDP discovery events with their interface IP', async () => {
+        vi.mocked(downloadDescriptor).mockResolvedValue({
+            root: { device: { UDN: 'uuid:device' } }
+        });
+        const { manager } = createManager();
+        const discovery = {
+            location: 'http://192.0.2.15/device.xml',
+            server: 'Test Server',
+            usn: 'uuid:found',
+            localIp: '192.0.2.20'
+        };
+        const available = {
+            ...discovery,
+            location: 'http://198.51.100.15/device.xml',
+            usn: 'uuid:available',
+            localIp: '198.51.100.20'
+        };
+
+        mocks.listeners.DeviceFound[0](discovery, '192.0.2.21');
+        mocks.listeners.DeviceAvailable[0](available, '198.51.100.21');
+        manager.startDiscoveryQueue();
+
+        await vi.waitFor(() => {
+            expect(manager.getDevice('uuid:found')?.localIp).toBe('192.0.2.21');
+            expect(manager.getDevice('uuid:available')?.localIp).toBe('198.51.100.21');
+        });
+        await manager.shutdown();
+    });
+
+    it('updates and removes devices from SSDP events and ignores late replacements', async () => {
+        vi.mocked(downloadDescriptor).mockResolvedValue({
+            root: { device: { UDN: 'uuid:device' } }
+        });
+        const { manager, subscriptionManager } = createManager();
+        const discovery = {
+            location: 'http://192.0.2.16/device.xml',
+            server: 'Test Server',
+            usn: 'uuid:event',
+            localIp: '192.0.2.20'
+        };
+
+        await manager.discover(discovery);
+        mocks.listeners.DeviceUpdate[0](discovery, '192.0.2.22');
+        await vi.waitFor(() => expect(downloadDescriptor).toHaveBeenCalledTimes(2));
+        expect(manager.getDevice(discovery.usn)?.localIp).toBe('192.0.2.22');
+
+        await manager.remove(discovery);
+        const replacementHandler = subscriptionManager.subscribeAll.mock.calls[0][4];
+        replacementHandler?.('service', {
+            subscriptionId: 'late-replacement',
+            subscription: {} as never
+        });
+        expect(manager.getDevice(discovery.usn)).toBeUndefined();
+    });
+
+    it('removes devices when SSDP reports them unavailable', async () => {
+        vi.mocked(downloadDescriptor).mockResolvedValue({
+            root: { device: { UDN: 'uuid:device' } }
+        });
+        const { manager } = createManager();
+        const discovery = {
+            location: 'http://192.0.2.17/device.xml',
+            server: 'Test Server',
+            usn: 'uuid:unavailable',
+            localIp: '192.0.2.20'
+        };
+        await manager.discover(discovery);
+
+        mocks.listeners.DeviceUnavailable[0](discovery, discovery.localIp);
+
+        await vi.waitFor(() => expect(manager.getDevice(discovery.usn)).toBeUndefined());
     });
 });

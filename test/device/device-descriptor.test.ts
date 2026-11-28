@@ -65,6 +65,17 @@ describe('downloadDescriptor', () => {
         await expect(downloadDescriptor(new URL('http://192.0.2.10/device.xml')))
             .rejects.toThrow('network failure');
     });
+
+    it('rejects a response that has no parsed data', async () => {
+        mocks.descriptor = undefined;
+        mocks.get.mockImplementation((_options, callback) => {
+            callback({});
+            return { on: vi.fn().mockReturnThis() };
+        });
+
+        await expect(downloadDescriptor(new URL('http://192.0.2.10/device.xml')))
+            .rejects.toThrow('returned no data');
+    });
 });
 
 describe('findServices', () => {

@@ -39,4 +39,10 @@ describe('extractProperties', () => {
 
         expect(extractProperties({ sid: 'uuid:test', body })).toBe(body);
     });
+
+    it('returns the body when the property set has no properties', () => {
+        const body = { 'e:propertyset': {} };
+
+        expect(extractProperties({ sid: 'uuid:test', body })).toBe(body);
+    });
 });

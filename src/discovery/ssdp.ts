@@ -149,7 +149,7 @@ class Ssdp extends events.EventEmitter {
     private announceDiscoveredDevice(localIp: string): (msg: Buffer) => void {
         return (msg: Buffer): void => {
             const device = this.mSearchResponseParser(msg);
-            if (device) {
+            if (device.location && device.usn) {
                 this.emit('DeviceFound', device, localIp);
             }
         };
@@ -158,9 +158,10 @@ class Ssdp extends events.EventEmitter {
     private announceDevice(emitter: Ssdp, localIp: string): (msg: Buffer) => void {
         return (msg: Buffer): void => {
             const device = this.notifyResponseParser(msg);
-            if (device) {
-                emitter.emit(SSDP_NTS_EVENTS[device.nts] as string, device, localIp);
-                emitter.emit(SSDP_NTS_EVENTS[device.nts] + ':' + device.nt, device, localIp);
+            const event = device.nts in SSDP_NTS_EVENTS && SSDP_NTS_EVENTS[device.nts] as string;
+            if (event && device.nt && device.usn) {
+                emitter.emit(event, device, localIp);
+                emitter.emit(`${event}:${device.nt}`, device, localIp);
             }
         };
     }
