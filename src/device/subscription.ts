@@ -1,7 +1,6 @@
 import http from 'http';
 import events from 'events';
 import portfinder from 'portfinder';
-import ip from 'ip';
 import parseXmlResponse from '../helpers/xml';
 
 const httpServerEmitter = new events();
@@ -73,16 +72,24 @@ export default class Subscription extends events.EventEmitter {
     host: string;
     port: number;
     eventSub: string;
+    localIp: string;
     sid: string;
     resubscribeTimeout: NodeJS.Timeout;
     timeoutSeconds: number;
 
-    constructor(host: string, port: number, eventSub: string, requestedTimeoutSeconds: number) {
+    constructor(
+        host: string,
+        port: number,
+        eventSub: string,
+        localIp: string,
+        requestedTimeoutSeconds: number
+    ) {
         super();
 
         this.host = host;
         this.port = port;
         this.eventSub = eventSub;
+        this.localIp = localIp;
         this.timeoutSeconds = requestedTimeoutSeconds || 1800;
 
         if (!httpServerStarted) {
@@ -150,7 +157,7 @@ export default class Subscription extends events.EventEmitter {
             method: 'SUBSCRIBE',
             agent: false,
             headers: {
-                'CALLBACK': '<http://' + ip.address() + ':' + httpServerPort + '>',
+                'CALLBACK': '<http://' + this.localIp + ':' + httpServerPort + '>',
                 'NT': 'upnp:event',
                 'TIMEOUT': 'Second-' + this.timeoutSeconds
             }

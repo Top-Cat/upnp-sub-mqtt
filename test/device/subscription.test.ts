@@ -19,10 +19,6 @@ vi.mock('portfinder', () => ({
     }
 }));
 
-vi.mock('ip', () => ({
-    default: { address: vi.fn(() => '192.0.2.20') }
-}));
-
 vi.mock('http', () => ({
     default: {
         createServer: vi.fn(() => mocks.server),
@@ -80,6 +76,7 @@ describe('Subscription', () => {
             '192.0.2.10',
             8080,
             '/event',
+            '192.0.2.20',
             600
         );
 
@@ -89,6 +86,14 @@ describe('Subscription', () => {
 
         expect(subscription.sid).toBe('uuid:subscription');
         expect(subscription.timeoutSeconds).toBe(30);
+        expect(request).toHaveBeenCalledWith(
+            expect.objectContaining({
+                headers: expect.objectContaining({
+                    CALLBACK: '<http://192.0.2.20:19001>'
+                })
+            }),
+            expect.any(Function)
+        );
 
         subscription.resubscribe();
         await new Promise<void>((resolve) => {
@@ -103,6 +108,7 @@ describe('Subscription', () => {
             '192.0.2.10',
             8080,
             '/event',
+            '192.0.2.20',
             0
         );
 
@@ -118,6 +124,7 @@ describe('Subscription', () => {
             '192.0.2.10',
             8080,
             '/event',
+            '192.0.2.20',
             60
         );
         subscription.sid = '';
@@ -132,6 +139,7 @@ describe('Subscription', () => {
             '192.0.2.10',
             8080,
             '/event',
+            '192.0.2.20',
             60
         );
 

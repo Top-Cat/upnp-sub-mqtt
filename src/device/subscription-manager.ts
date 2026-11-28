@@ -20,6 +20,7 @@ export default class SubscriptionManager {
     async subscribe(
         path: string,
         deviceName: string,
+        localIp: string,
         onMessage: (message: Message) => void,
         onReplacement?: (entry: SubscriptionEntry) => void
     ): Promise<SubscriptionEntry> {
@@ -28,6 +29,7 @@ export default class SubscriptionManager {
             eventUrl.hostname,
             +eventUrl.port,
             eventUrl.pathname,
+            localIp,
             600
         );
 
@@ -51,7 +53,7 @@ export default class SubscriptionManager {
             this.log.error(`Failed to resubscribe: ${deviceName} ${event.error}`);
             void this.unsubscribe(entry)
                 .catch((err) => this.log.error(err))
-                .then(() => this.subscribe(path, deviceName, onMessage, onReplacement))
+                .then(() => this.subscribe(path, deviceName, localIp, onMessage, onReplacement))
                 .then((replacement) => onReplacement?.(replacement))
                 .catch((err) => this.log.error(`Failed to resubscribe ${path}: ${err}`));
         });
@@ -61,6 +63,7 @@ export default class SubscriptionManager {
 
     async subscribeAll(
         usn: string,
+        localIp: string,
         services: SubscriptionService[],
         onMessage: (serviceId: string, message: Message) => void,
         onReplacement?: (serviceId: string, entry: SubscriptionEntry) => void
@@ -73,6 +76,7 @@ export default class SubscriptionManager {
                 const entry = await this.subscribe(
                     service.path,
                     usn,
+                    localIp,
                     (message) => onMessage(service.serviceId, message),
                     (replacement) => onReplacement?.(service.serviceId, replacement)
                 );

@@ -29,6 +29,7 @@ describe('SubscriptionManager', () => {
 
         const subscriptionPromise = manager.subscribeAll(
             'uuid:device',
+            '192.0.2.20',
             [{ serviceId: 'service', path: 'http://example.test/event' }],
             onMessage
         );
@@ -51,6 +52,7 @@ describe('SubscriptionManager', () => {
         const entry = await manager.subscribe(
             'http://example.test/event',
             'device',
+            '192.0.2.20',
             vi.fn()
         );
 

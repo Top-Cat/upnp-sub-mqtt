@@ -1,7 +1,7 @@
 import dgram from 'dgram';
 import events from 'events';
 import _ from 'underscore';
-import ip from 'ip';
+import { localIps } from '../helpers/ip';
 
 const SSDP_PORT = 1900;
 const BROADCAST_ADDR = '239.255.255.250';
@@ -33,20 +33,39 @@ interface UpnpDevice {
 }
 
 class Ssdp extends events.EventEmitter {
-    udpServer: dgram.Socket;
+    private readonly udpServers: dgram.Socket[] = [];
 
     constructor() {
         super();
 
-        this.udpServer = dgram.createSocket({ type: 'udp4', reuseAddr: true }, this.announceDevice(this));
-
-        this.udpServer.bind(SSDP_PORT, () => {
-            this.udpServer.addMembership(BROADCAST_ADDR, ip.address());
-        });
+        const addresses = new Set(localIps().map(([, address]) => address));
+        for (const localIp of addresses) {
+            const udpServer = dgram.createSocket(
+                { type: 'udp4', reuseAddr: true },
+                this.announceDevice(this, localIp)
+            );
+            udpServer.bind(SSDP_PORT, localIp, () => {
+                udpServer.addMembership(BROADCAST_ADDR, localIp);
+            });
+            this.udpServers.push(udpServer);
+        }
     }
 
     close(callback: () => void): void {
-        this.udpServer.close(callback);
+        let closedServers = 0;
+        if (this.udpServers.length === 0) {
+            callback();
+            return;
+        }
+
+        for (const udpServer of this.udpServers) {
+            udpServer.close(() => {
+                closedServers += 1;
+                if (closedServers === this.udpServers.length) {
+                    callback();
+                }
+            });
+        }
     }
 
     mSearch(st?: string): void {
@@ -61,26 +80,30 @@ class Ssdp extends events.EventEmitter {
             'Man:"ssdp:discover"\r\n'+
             'MX:2\r\n\r\n';
 
-        const mSearchListener = dgram.createSocket({ type: 'udp4', reuseAddr: true }, this.announceDiscoveredDevice());
-        const mSearchRequester = dgram.createSocket({ type: 'udp4', reuseAddr: true });
-
-        mSearchListener.on('listening', function () {
-            mSearchRequester.send(Buffer.from(message, 'ascii'), 0, message.length, SSDP_PORT, BROADCAST_ADDR, () => {
-                mSearchRequester.close();
+        const searchSockets = localIps().map(([, localIp]) => {
+            const socket = dgram.createSocket(
+                { type: 'udp4', reuseAddr: true },
+                this.announceDiscoveredDevice(localIp)
+            );
+            socket.on('listening', () => {
+                socket.setMulticastInterface(localIp);
+                socket.send(
+                    Buffer.from(message, 'ascii'),
+                    0,
+                    message.length,
+                    SSDP_PORT,
+                    BROADCAST_ADDR
+                );
             });
+            return { socket, localIp };
         });
 
-        mSearchRequester.on('listening', function () {
-            mSearchListener.bind(mSearchRequester.address().port);
-        });
+        for (const { socket, localIp } of searchSockets) {
+            socket.bind(undefined, localIp);
 
-        // Otherwise it'll bind on 0.0.0.0
-        mSearchRequester.bind(undefined, ip.address());
-
-        // MX is set to 2, wait for 1 additional sec. before closing the server
-        setTimeout(function(){
-            mSearchListener.close();
-        }, 3000);
+            // Keep the socket open for unicast search responses.
+            setTimeout(() => socket.close(), 3000);
+        }
     };
 
     private messageLines(msg: Buffer): string[] {
@@ -123,21 +146,21 @@ class Ssdp extends events.EventEmitter {
         return {};
     }
 
-    private announceDiscoveredDevice(): (msg: Buffer) => void {
+    private announceDiscoveredDevice(localIp: string): (msg: Buffer) => void {
         return (msg: Buffer): void => {
             const device = this.mSearchResponseParser(msg);
             if (device) {
-                this.emit('DeviceFound', device);
+                this.emit('DeviceFound', device, localIp);
             }
         };
     }
 
-    private announceDevice(emitter: Ssdp): (msg: Buffer) => void {
+    private announceDevice(emitter: Ssdp, localIp: string): (msg: Buffer) => void {
         return (msg: Buffer): void => {
             const device = this.notifyResponseParser(msg);
             if (device) {
-                emitter.emit(SSDP_NTS_EVENTS[device.nts] as string, device);
-                emitter.emit(SSDP_NTS_EVENTS[device.nts] + ':' + device.nt, device);
+                emitter.emit(SSDP_NTS_EVENTS[device.nts] as string, device, localIp);
+                emitter.emit(SSDP_NTS_EVENTS[device.nts] + ':' + device.nt, device, localIp);
             }
         };
     }

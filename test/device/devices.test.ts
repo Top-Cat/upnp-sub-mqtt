@@ -32,6 +32,7 @@ describe('DeviceManager', () => {
         return {
             mqtt,
             log,
+            subscriptionManager,
             manager: new DeviceManager(
                 mqtt,
                 'upnp',
@@ -51,18 +52,27 @@ describe('DeviceManager', () => {
                 }
             }
         });
-        const { manager, mqtt } = createManager();
+        const { manager, mqtt, subscriptionManager } = createManager();
         const discovery = {
             location: 'http://192.0.2.10/device.xml',
             server: 'Test Server',
-            usn: 'uuid:device'
+            usn: 'uuid:device',
+            localIp: '192.0.2.20'
         };
 
         await manager.discover(discovery);
 
         expect(manager.getDevice(discovery.usn)).toBeDefined();
+        expect(manager.getDevice(discovery.usn)?.localIp).toBe(discovery.localIp);
         expect(manager.isProcessed(discovery.location)).toBe(true);
         expect(mqtt.publish).toHaveBeenCalled();
+        expect(subscriptionManager.subscribeAll).toHaveBeenCalledWith(
+            discovery.usn,
+            discovery.localIp,
+            [],
+            expect.any(Function),
+            expect.any(Function)
+        );
     });
 
     it('updates and removes a device', async () => {
@@ -73,7 +83,8 @@ describe('DeviceManager', () => {
         const discovery = {
             location: 'http://192.0.2.10/device.xml',
             server: 'Test Server',
-            usn: 'uuid:device'
+            usn: 'uuid:device',
+            localIp: '192.0.2.20'
         };
 
         await manager.discover(discovery);
@@ -93,7 +104,8 @@ describe('DeviceManager', () => {
         await manager.discover({
             location: 'http://192.0.2.11/device.xml',
             server: 'Test Server',
-            usn: 'uuid:shutdown'
+            usn: 'uuid:shutdown',
+            localIp: '192.0.2.20'
         });
 
         await expect(manager.shutdown()).resolves.toBeUndefined();
@@ -108,7 +120,8 @@ describe('DeviceManager', () => {
         const discovery = {
             location: 'http://192.0.2.12/device.xml',
             server: 'Test Server',
-            usn: 'uuid:processed'
+            usn: 'uuid:processed',
+            localIp: '192.0.2.20'
         };
 
         await manager.discover(discovery);
@@ -122,7 +135,8 @@ describe('DeviceManager', () => {
         const discovery = {
             location: 'http://192.0.2.13/device.xml',
             server: 'Test Server',
-            usn: 'uuid:missing'
+            usn: 'uuid:missing',
+            localIp: '192.0.2.20'
         };
 
         await expect(manager.discover(discovery)).rejects.toThrow(
@@ -140,7 +154,8 @@ describe('DeviceManager', () => {
         const discovery = {
             location: 'http://192.0.2.14/device.xml',
             server: 'Test Server',
-            usn: 'uuid:update-failure'
+            usn: 'uuid:update-failure',
+            localIp: '192.0.2.20'
         };
 
         await manager.update(discovery);

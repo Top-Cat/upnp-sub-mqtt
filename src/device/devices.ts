@@ -9,11 +9,13 @@ export interface Discovery {
     location: string;
     server: string;
     usn: string;
+    localIp: string;
 }
 
 interface Device {
     host: string;
     location: string;
+    localIp: string;
     description: DeviceDescriptorRootDevice;
     subscriptions: Map<string, SubscriptionEntry>;
 }
@@ -39,17 +41,17 @@ export class DeviceManager {
                 await this.removeDevice(discovery.usn);
             }
         );
-        ssdp.on('DeviceFound', (discovery: Discovery): void => {
-            this.discoveryQueue.enqueue(discovery);
+        ssdp.on('DeviceFound', (discovery: Discovery, localIp: string): void => {
+            this.discoveryQueue.enqueue({ ...discovery, localIp });
         });
-        ssdp.on('DeviceAvailable', (discovery: Discovery): void => {
-            this.discoveryQueue.enqueue(discovery);
+        ssdp.on('DeviceAvailable', (discovery: Discovery, localIp: string): void => {
+            this.discoveryQueue.enqueue({ ...discovery, localIp });
         });
-        ssdp.on('DeviceUpdate', (discovery: Discovery): void => {
-            void this.update(discovery);
+        ssdp.on('DeviceUpdate', (discovery: Discovery, localIp: string): void => {
+            void this.update({ ...discovery, localIp });
         });
-        ssdp.on('DeviceUnavailable', (discovery: Discovery): void => {
-            void this.remove(discovery);
+        ssdp.on('DeviceUnavailable', (discovery: Discovery, localIp: string): void => {
+            void this.remove({ ...discovery, localIp });
         });
     }
 
@@ -141,6 +143,7 @@ export class DeviceManager {
             const device: Device = {
                 host: descriptorUrl.host,
                 location: discovery.location,
+                localIp: discovery.localIp,
                 description: descriptor.root.device,
                 subscriptions: new Map()
             };
@@ -148,6 +151,7 @@ export class DeviceManager {
             this.announceDiscovery(device);
             const entries = await this.subscriptionManager.subscribeAll(
                 discovery.usn,
+                device.localIp,
                 findServices(device.description, discovery.location),
                 (serviceId, message) => {
                     this.publishDeviceMessage(device, extractProperties(message), serviceId);
