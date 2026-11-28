@@ -7,7 +7,7 @@ Scans for Upnp devices, subscribes to any events and publishes the events to an 
 ## Docker
 
 ```
-docker run --net=host -e MQTT_HOST=<MQTT_HOST> ghcr.io/top-cat/upnp-sub-mqtt
+docker run --net=host -e MQTT_HOST=<MQTT_HOST> ghcr.io/top-cat/upnp-sub-mqtt:4.0.0
 ```
 
 * MQTT_HOST - Defaults to `mqtt://localhost`, set to your mqtt broker. 
