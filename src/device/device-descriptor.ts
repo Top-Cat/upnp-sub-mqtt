@@ -5,6 +5,8 @@ interface DeviceDescriptor {
     root?: DeviceDescriptorRoot;
 }
 
+export class InvalidDeviceDescriptorError extends Error {}
+
 interface DeviceDescriptorRoot {
     device?: DeviceDescriptorRootDevice;
     specVersion?: DeviceDescriptorRootSpec;
@@ -75,7 +77,9 @@ export async function downloadDescriptor(descriptorUrl: URL): Promise<DeviceDesc
         http.get(request, (response) => {
             const handleResponse = parseXmlResponse<DeviceDescriptor>((err, data) => {
                 if (err) {
-                    reject(err);
+                    reject(new InvalidDeviceDescriptorError(
+                        `Invalid device descriptor at ${descriptorUrl.href}: ${err.message}`
+                    ));
                 } else if (data) {
                     resolve(data);
                 } else {

@@ -2,8 +2,14 @@ import SubscriptionManager, { SubscriptionEntry } from './subscription-manager';
 import { ssdp } from '../discovery/ssdp';
 import DiscoveryQueue from '../discovery/discovery-queue';
 import winston from 'winston';
-import { DeviceDescriptorRootDevice, downloadDescriptor, findServices } from './device-descriptor';
+import {
+    DeviceDescriptorRootDevice,
+    downloadDescriptor,
+    findServices,
+    InvalidDeviceDescriptorError
+} from './device-descriptor';
 import { extractProperties } from '../helpers/properties';
+import mqtt from 'mqtt';
 
 export interface Discovery {
     location: string;
@@ -26,14 +32,22 @@ export class DeviceManager {
     private readonly discoveryQueue: DiscoveryQueue<Discovery>;
 
     constructor(
-        readonly mqtt: { publish(topic: string, message: string): void },
+        readonly mqtt: mqtt.MqttClient,
         readonly mqttPrefix: string,
         readonly log: winston.Logger,
         readonly subscriptionManager: SubscriptionManager
     ) {
         this.discoveryQueue = new DiscoveryQueue<Discovery>(
             async (discovery): Promise<void> => {
-                await this.discoverDevice(discovery);
+                try {
+                    await this.discoverDevice(discovery);
+                } catch (err) {
+                    if (err instanceof InvalidDeviceDescriptorError) {
+                        this.ignoreInvalidDescriptor(discovery);
+                        return;
+                    }
+                    throw err;
+                }
             },
             async (discovery, err): Promise<void> => {
                 this.log.error(err);
@@ -62,8 +76,12 @@ export class DeviceManager {
     async update(discovery: Discovery): Promise<void> {
         try {
             await this.remove(discovery);
+            this.markUnprocessed(discovery.location);
             await this.discover(discovery);
         } catch (err) {
+            if (err instanceof InvalidDeviceDescriptorError) {
+                this.ignoreInvalidDescriptor(discovery);
+            }
             this.log.error(`Error processing ${discovery.usn}: ${err}`);
         }
     }
@@ -126,6 +144,11 @@ export class DeviceManager {
         this.log.info(`Removing ${usn} from devices`);
     }
 
+    private ignoreInvalidDescriptor(discovery: Discovery): void {
+        this.markProcessed(discovery.location);
+        this.log.warn(`Ignoring invalid descriptor at ${discovery.location} until the device updates`);
+    }
+
     private async discoverDevice(discovery: Discovery): Promise<void> {
         if (this.isProcessed(discovery.location)) {
             return;
@@ -137,7 +160,9 @@ export class DeviceManager {
         try {
             const descriptor = await downloadDescriptor(descriptorUrl);
             if (!descriptor.root) {
-                throw new Error(`Failed to parse description of ${discovery.server} at ${discovery.location}`);
+                throw new InvalidDeviceDescriptorError(
+                    `Failed to parse description of ${discovery.server} at ${discovery.location}`
+                );
             }
 
             const device: Device = {

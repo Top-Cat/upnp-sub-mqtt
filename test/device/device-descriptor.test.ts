@@ -21,7 +21,8 @@ vi.mock('../../src/helpers/xml', () => ({
 import {
     DeviceDescriptorRootDevice,
     downloadDescriptor,
-    findServices
+    findServices,
+    InvalidDeviceDescriptorError
 } from '../../src/device/device-descriptor';
 
 describe('downloadDescriptor', () => {
@@ -49,7 +50,7 @@ describe('downloadDescriptor', () => {
         });
 
         await expect(downloadDescriptor(new URL('http://192.0.2.10/device.xml')))
-            .rejects.toThrow('invalid XML');
+            .rejects.toBeInstanceOf(InvalidDeviceDescriptorError);
     });
 
     it('rejects network errors', async () => {

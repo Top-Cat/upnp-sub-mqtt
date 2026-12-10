@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import winston from 'winston';
+import mqtt from 'mqtt';
 
 const mocks = vi.hoisted(() => ({
     listeners: {} as Record<string, ((discovery: object, localIp: string) => void)[]>
@@ -15,12 +16,17 @@ vi.mock('../../src/discovery/ssdp', () => ({
 }));
 
 vi.mock('../../src/device/device-descriptor', () => ({
+    InvalidDeviceDescriptorError: class InvalidDeviceDescriptorError extends Error {},
     downloadDescriptor: vi.fn(),
     findServices: vi.fn(() => [])
 }));
 
-import { downloadDescriptor } from '../../src/device/device-descriptor';
+import {
+    downloadDescriptor,
+    InvalidDeviceDescriptorError
+} from '../../src/device/device-descriptor';
 import { DeviceManager } from '../../src/device/devices';
+import SubscriptionManager from '../../src/device/subscription-manager';
 
 describe('DeviceManager', () => {
     beforeEach(() => {
@@ -29,25 +35,26 @@ describe('DeviceManager', () => {
     });
 
     function createManager() {
-        const mqtt = { publish: vi.fn() };
+        const mqttClient = { publish: vi.fn() } as unknown as mqtt.MqttClient;
         const log = {
             info: vi.fn(),
             error: vi.fn(),
             warn: vi.fn()
         } as unknown as winston.Logger;
-        const subscriptionManager = {
-            subscribeAll: vi.fn(async () => new Map()),
-            unsubscribeAll: vi.fn(async () => undefined)
-        };
+        const subscriptionManager = new SubscriptionManager(log);
+        const subscribeAll = vi.spyOn(subscriptionManager, 'subscribeAll')
+            .mockResolvedValue(new Map());
+        vi.spyOn(subscriptionManager, 'unsubscribeAll').mockResolvedValue();
         return {
-            mqtt,
+            mqtt: mqttClient,
             log,
             subscriptionManager,
+            subscribeAll,
             manager: new DeviceManager(
-                mqtt,
+                mqttClient,
                 'upnp',
                 log,
-                subscriptionManager as never
+                subscriptionManager
             )
         };
     }
@@ -62,7 +69,7 @@ describe('DeviceManager', () => {
                 }
             }
         });
-        const { manager, mqtt, subscriptionManager } = createManager();
+        const { manager, mqtt, subscribeAll } = createManager();
         const discovery = {
             location: 'http://192.0.2.10/device.xml',
             server: 'Test Server',
@@ -76,14 +83,14 @@ describe('DeviceManager', () => {
         expect(manager.getDevice(discovery.usn)?.localIp).toBe(discovery.localIp);
         expect(manager.isProcessed(discovery.location)).toBe(true);
         expect(mqtt.publish).toHaveBeenCalled();
-        expect(subscriptionManager.subscribeAll).toHaveBeenCalledWith(
+        expect(subscribeAll).toHaveBeenCalledWith(
             discovery.usn,
             discovery.localIp,
             [],
             expect.any(Function),
             expect.any(Function)
         );
-        const replacementHandler = subscriptionManager.subscribeAll.mock.calls[0][4];
+        const replacementHandler = subscribeAll.mock.calls[0][4];
         replacementHandler?.('service', {
             subscriptionId: 'replacement',
             subscription: {} as never
@@ -178,6 +185,36 @@ describe('DeviceManager', () => {
         expect(log.error).toHaveBeenCalled();
     });
 
+    it('does not retry invalid descriptors until the device updates', async () => {
+        vi.mocked(downloadDescriptor).mockRejectedValue(
+            new InvalidDeviceDescriptorError('Non-whitespace before first tag')
+        );
+        const { manager, log } = createManager();
+        const discovery = {
+            location: 'http://192.0.2.18/device.xml',
+            server: 'Test Server',
+            usn: 'uuid:invalid-descriptor',
+            localIp: '192.0.2.20'
+        };
+
+        mocks.listeners.DeviceFound[0](discovery, discovery.localIp);
+        manager.startDiscoveryQueue();
+        await vi.waitFor(() => expect(log.warn).toHaveBeenCalledWith(
+            `Ignoring invalid descriptor at ${discovery.location} until the device updates`
+        ));
+
+        mocks.listeners.DeviceAvailable[0](discovery, discovery.localIp);
+        expect(manager.isProcessed(discovery.location)).toBe(true);
+        expect(downloadDescriptor).toHaveBeenCalledOnce();
+
+        await manager.update(discovery);
+        expect(downloadDescriptor).toHaveBeenCalledTimes(2);
+        mocks.listeners.DeviceAvailable[0](discovery, discovery.localIp);
+        expect(manager.isProcessed(discovery.location)).toBe(true);
+        expect(downloadDescriptor).toHaveBeenCalledTimes(2);
+        await manager.shutdown();
+    });
+
     it('processes discoveries from both SSDP discovery events with their interface IP', async () => {
         vi.mocked(downloadDescriptor).mockResolvedValue({
             root: { device: { UDN: 'uuid:device' } }
@@ -211,7 +248,7 @@ describe('DeviceManager', () => {
         vi.mocked(downloadDescriptor).mockResolvedValue({
             root: { device: { UDN: 'uuid:device' } }
         });
-        const { manager, subscriptionManager } = createManager();
+        const { manager, subscribeAll } = createManager();
         const discovery = {
             location: 'http://192.0.2.16/device.xml',
             server: 'Test Server',
@@ -225,7 +262,7 @@ describe('DeviceManager', () => {
         expect(manager.getDevice(discovery.usn)?.localIp).toBe('192.0.2.22');
 
         await manager.remove(discovery);
-        const replacementHandler = subscriptionManager.subscribeAll.mock.calls[0][4];
+        const replacementHandler = subscribeAll.mock.calls[0][4];
         replacementHandler?.('service', {
             subscriptionId: 'late-replacement',
             subscription: {} as never
