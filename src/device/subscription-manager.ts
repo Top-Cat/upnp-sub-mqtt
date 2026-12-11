@@ -34,7 +34,10 @@ export default class SubscriptionManager {
         );
 
         const entry = await new Promise<SubscriptionEntry>((resolve, reject) => {
-            subscription.once('error', (err: Error) => reject(err));
+            subscription.once('error', (event: SubscribedEvent | Error) => {
+                const error = event instanceof Error ? event : event.error;
+                reject(error ?? new Error(`Subscription failed for ${path}`));
+            });
             subscription.once('subscribed', ({ sid }: SubscribedEvent) => {
                 if (!sid) {
                     reject(new Error(`Received no sid for subscription to ${path}`));
@@ -50,11 +53,18 @@ export default class SubscriptionManager {
 
         subscription.on('message', onMessage);
         subscription.once('error:resubscribe', (event: SubscribedEvent) => {
-            this.log.error(`Failed to resubscribe: ${deviceName} ${event.error}`);
+            this.log.error(
+                `Failed to resubscribe ${deviceName} (${entry.subscriptionId}) at ${path}: ${event.error ?? 'unknown error'}`
+            );
             void this.unsubscribe(entry)
                 .catch((err) => this.log.error(err))
                 .then(() => this.subscribe(path, deviceName, localIp, onMessage, onReplacement))
-                .then((replacement) => onReplacement?.(replacement))
+                .then((replacement) => {
+                    this.log.info(
+                        `Replacement subscription for ${deviceName} at ${path}: ${entry.subscriptionId} -> ${replacement.subscriptionId}`
+                    );
+                    onReplacement?.(replacement);
+                })
                 .catch((err) => this.log.error(`Failed to resubscribe ${path}: ${err}`));
         });
 
@@ -71,7 +81,7 @@ export default class SubscriptionManager {
         const entries = new Map<string, SubscriptionEntry>();
 
         for (const service of services) {
-            this.log.info(`Subscribing ${usn} (${service.serviceId})`);
+            this.log.info(`Subscribing ${usn} (${service.serviceId}) at ${service.path}`);
             try {
                 const entry = await this.subscribe(
                     service.path,
@@ -103,9 +113,12 @@ export default class SubscriptionManager {
                 }
             };
             entry.subscription.once('unsubscribed', finish);
-            entry.subscription.once('error:unsubscribe', (err) => {
-                if (err) {
-                    this.log.error(err);
+            entry.subscription.once('error:unsubscribe', (event: SubscribedEvent | Error) => {
+                const error = event instanceof Error ? event : event.error;
+                if (error) {
+                    this.log.error(
+                        `Failed to unsubscribe ${entry.subscriptionId} at ${entry.subscription.host}:${entry.subscription.port}${entry.subscription.eventSub}: ${error}`
+                    );
                 } else {
                     this.log.error(`Unknown error unsubscribing ${entry.serviceId}`);
                 }
@@ -117,7 +130,9 @@ export default class SubscriptionManager {
 
     async unsubscribeAll(entries: Iterable<SubscriptionEntry>): Promise<void> {
         await Promise.all(Array.from(entries).map(async (entry) => {
-            this.log.info(`Unsubscribing ${entry.subscriptionId} (${entry.serviceId})`);
+            this.log.info(
+                `Unsubscribing ${entry.subscriptionId} (${entry.serviceId}) at ${entry.subscription.host}:${entry.subscription.port}${entry.subscription.eventSub}`
+            );
             await this.unsubscribe(entry);
         }));
     }

@@ -37,6 +37,7 @@ describe('DeviceManager', () => {
     function createManager() {
         const mqttClient = { publish: vi.fn() } as unknown as mqtt.MqttClient;
         const log = {
+            verbose: vi.fn(),
             info: vi.fn(),
             error: vi.fn(),
             warn: vi.fn()
@@ -248,7 +249,7 @@ describe('DeviceManager', () => {
         vi.mocked(downloadDescriptor).mockResolvedValue({
             root: { device: { UDN: 'uuid:device' } }
         });
-        const { manager, subscribeAll } = createManager();
+        const { manager, subscribeAll, log } = createManager();
         const discovery = {
             location: 'http://192.0.2.16/device.xml',
             server: 'Test Server',
@@ -257,7 +258,16 @@ describe('DeviceManager', () => {
         };
 
         await manager.discover(discovery);
-        mocks.listeners.DeviceUpdate[0](discovery, '192.0.2.22');
+        const updatedDiscovery = {
+            ...discovery,
+            location: 'http://192.0.2.17/device.xml'
+        };
+        mocks.listeners.DeviceUpdate[0](updatedDiscovery, '192.0.2.22');
+        expect(log.verbose).toHaveBeenCalledWith(
+            expect.stringContaining(
+                `SSDP DeviceUpdate: uuid:event at ${updatedDiscovery.location} via 192.0.2.22; currently tracked at ${discovery.location}`
+            )
+        );
         await vi.waitFor(() => expect(downloadDescriptor).toHaveBeenCalledTimes(2));
         expect(manager.getDevice(discovery.usn)?.localIp).toBe('192.0.2.22');
 

@@ -26,20 +26,21 @@ vi.mock('../../src/device/subscription', async () => {
                 if (mocks.initEvent === 'subscribed') {
                     this.emit('subscribed', { sid: this.sid });
                 } else {
-                    this.emit(mocks.initEvent, mocks.initError);
+                    this.emit(mocks.initEvent, { sid: this.sid, error: mocks.initError });
                 }
             });
         }
 
         unsubscribe(): void {
             queueMicrotask(() => {
-                this.emit(mocks.unsubscribeEvent, mocks.unsubscribeError);
+                const event = { sid: this.sid, error: mocks.unsubscribeError };
+                this.emit(mocks.unsubscribeEvent, event);
                 if (mocks.emitBothUnsubscribeEvents) {
                     this.emit(
                         mocks.unsubscribeEvent === 'unsubscribed'
                             ? 'error:unsubscribe'
                             : 'unsubscribed',
-                        mocks.unsubscribeError
+                        event
                     );
                 }
             });
@@ -114,6 +115,9 @@ describe('SubscriptionManager', () => {
         expect(log.error).toHaveBeenCalledWith(
             expect.stringContaining('Failed to setup subscription')
         );
+        expect(log.error).toHaveBeenCalledWith(
+            expect.stringContaining('subscription failed')
+        );
     });
 
     it('replaces subscriptions after resubscribe errors and preserves the interface', async () => {
@@ -134,7 +138,10 @@ describe('SubscriptionManager', () => {
         await vi.waitFor(() => expect(onReplacement).toHaveBeenCalledOnce());
         expect(mocks.instances).toHaveLength(2);
         expect(log.error).toHaveBeenCalledWith(
-            expect.stringContaining('Failed to resubscribe:')
+            expect.stringContaining('Failed to resubscribe device (uuid:test) at http://example.test/event')
+        );
+        expect(log.info).toHaveBeenCalledWith(
+            expect.stringContaining('Replacement subscription for device at http://example.test/event')
         );
     });
 
@@ -151,7 +158,9 @@ describe('SubscriptionManager', () => {
 
         await manager.unsubscribe(entry);
 
-        expect(log.error).toHaveBeenCalledWith(mocks.unsubscribeError);
+        expect(log.error).toHaveBeenCalledWith(
+            `Failed to unsubscribe ${entry.subscriptionId} at ${entry.subscription.host}:${entry.subscription.port}${entry.subscription.eventSub}: ${mocks.unsubscribeError}`
+        );
     });
 
     it('handles a missing unsubscribe error and duplicate completion events', async () => {
@@ -183,6 +192,8 @@ describe('SubscriptionManager', () => {
         );
 
         await expect(manager.unsubscribeAll(entries.values())).resolves.toBeUndefined();
-        expect(log.info).toHaveBeenCalledWith('Unsubscribing uuid:test (service)');
+        expect(log.info).toHaveBeenCalledWith(
+            expect.stringContaining('Unsubscribing uuid:test (service) at')
+        );
     });
 });

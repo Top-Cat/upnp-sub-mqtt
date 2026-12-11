@@ -16,6 +16,7 @@ const myFormat = printf(({ level, message, label, timestamp }) => {
 });
 
 export const log = createLogger({
+    level: process.env.LOG_LEVEL || 'info',
     format: combine(
         label({ label: 'upnp-sub-mqtt' }),
         timestamp(),
@@ -30,6 +31,7 @@ interface Options {
   url: string;
   prefix: string;
   user: string;
+  interval: number;
 }
 
 program
@@ -37,6 +39,7 @@ program
     .option('-u, --url <url>', 'Set the URI of the broker [mqtt://localhost]')
     .option('-p, --prefix <prefix>', 'Set the MQTT prefix [prefix/{device}/{endpoint}]')
     .option('-U, --user <user>', 'Set the MQTT user')
+    .option('-i, --interval <time>', 'Set the discovery interval')
     .parse(process.argv);
 
 function handleException(e: Error): void {
@@ -57,6 +60,7 @@ export const client = mqtt.connect(
         password: process.env.MQTT_PASS || ''
     }
 );
+const discoveryInterval = options.interval || -1;
 const subscriptionManager = new SubscriptionManager(log);
 const deviceManager = new DeviceManager(client, mqttPrefix, log, subscriptionManager);
 

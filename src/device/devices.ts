@@ -56,15 +56,19 @@ export class DeviceManager {
             }
         );
         ssdp.on('DeviceFound', (discovery: Discovery, localIp: string): void => {
+            this.logSsdpEvent('DeviceFound', discovery, localIp);
             this.discoveryQueue.enqueue({ ...discovery, localIp });
         });
         ssdp.on('DeviceAvailable', (discovery: Discovery, localIp: string): void => {
+            this.logSsdpEvent('DeviceAvailable', discovery, localIp);
             this.discoveryQueue.enqueue({ ...discovery, localIp });
         });
         ssdp.on('DeviceUpdate', (discovery: Discovery, localIp: string): void => {
+            this.logSsdpEvent('DeviceUpdate', discovery, localIp);
             void this.update({ ...discovery, localIp });
         });
         ssdp.on('DeviceUnavailable', (discovery: Discovery, localIp: string): void => {
+            this.logSsdpEvent('DeviceUnavailable', discovery, localIp);
             void this.remove({ ...discovery, localIp });
         });
     }
@@ -74,6 +78,10 @@ export class DeviceManager {
     }
 
     async update(discovery: Discovery): Promise<void> {
+        const currentDevice = this.getDevice(discovery.usn);
+        this.log.verbose(
+            `Updating ${discovery.usn}: ${currentDevice?.location ?? 'not currently tracked'} -> ${discovery.location}`
+        );
         try {
             await this.remove(discovery);
             this.markUnprocessed(discovery.location);
@@ -87,6 +95,10 @@ export class DeviceManager {
     }
 
     async remove(discovery: Discovery): Promise<void> {
+        const currentDevice = this.getDevice(discovery.usn);
+        this.log.verbose(
+            `Removing ${discovery.usn} requested for ${discovery.location}; currently tracked at ${currentDevice?.location ?? 'no location'}`
+        );
         try {
             await this.removeDevice(discovery.usn);
         } catch (err) {
@@ -141,7 +153,16 @@ export class DeviceManager {
         this.deleteDevice(usn);
         this.markUnprocessed(device.location);
         await this.subscriptionManager.unsubscribeAll(device.subscriptions.values());
-        this.log.info(`Removing ${usn} from devices`);
+        this.log.info(
+            `Removed ${usn} at ${device.location}; unsubscribed ${device.subscriptions.size} subscriptions`
+        );
+    }
+
+    private logSsdpEvent(event: string, discovery: Discovery, localIp: string): void {
+        const currentDevice = this.getDevice(discovery.usn);
+        this.log.verbose(
+            `SSDP ${event}: ${discovery.usn} at ${discovery.location} via ${localIp}; currently tracked at ${currentDevice?.location ?? 'no location'}`
+        );
     }
 
     private ignoreInvalidDescriptor(discovery: Discovery): void {
@@ -151,9 +172,11 @@ export class DeviceManager {
 
     private async discoverDevice(discovery: Discovery): Promise<void> {
         if (this.isProcessed(discovery.location)) {
+            this.log.verbose(`Skipping already-processed location ${discovery.location} for ${discovery.usn}`);
             return;
         }
 
+        this.log.verbose(`Discovering ${discovery.usn} at ${discovery.location}`);
         this.markProcessed(discovery.location);
         const descriptorUrl = new URL(discovery.location);
 
@@ -172,6 +195,12 @@ export class DeviceManager {
                 description: descriptor.root.device,
                 subscriptions: new Map()
             };
+            const existingDevice = this.getDevice(discovery.usn);
+            if (existingDevice && existingDevice.location !== discovery.location) {
+                this.log.warn(
+                    `New location for ${discovery.usn}: ${discovery.location}; previous location ${existingDevice.location} still has ${existingDevice.subscriptions.size} subscriptions`
+                );
+            }
             this.setDevice(discovery.usn, device);
             this.announceDiscovery(device);
             const entries = await this.subscriptionManager.subscribeAll(
@@ -194,6 +223,9 @@ export class DeviceManager {
             for (const entry of entries.values()) {
                 device.subscriptions.set(entry.subscriptionId, entry);
             }
+            this.log.verbose(
+                `Discovered ${discovery.usn} at ${discovery.location} with ${entries.size} subscriptions`
+            );
         } catch (err) {
             this.markUnprocessed(discovery.location);
             this.log.error(`${discovery.server}@${discovery.location} [${discovery.usn}]: ${err}`);
