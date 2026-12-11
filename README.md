@@ -7,7 +7,7 @@ Scans for Upnp devices, subscribes to any events and publishes the events to an 
 ## Docker
 
 ```
-docker run --net=host -e MQTT_HOST=<MQTT_HOST> ghcr.io/top-cat/upnp-sub-mqtt:4.1.0
+docker run --net=host -e MQTT_HOST=<MQTT_HOST> ghcr.io/top-cat/upnp-sub-mqtt:4.2.0
 ```
 
 * MQTT_HOST - Defaults to `mqtt://localhost`, set to your mqtt broker. 
@@ -30,6 +30,7 @@ npm start
 * `-u` `--url` URL of broker, defaults to `mqtt://localhost`
 * `-U` `--user` MQTT login username
 * `-p` `--prefix` MQTT prefix, defaults to `upnp`
+* `-i` `--interval` Repeat SSDP discovery every N seconds; defaults to `0` (disabled). An initial search runs at startup.
 
 ## Message Output
 
